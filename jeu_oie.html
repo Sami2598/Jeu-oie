@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Jeu de l'oie</title>
+<style>
+  /* ===== Couleurs : modifiez-les ici pour personnaliser le jeu ===== */
+  :root {
+    --fond: #e8eef2;
+    --encre: #1d2b36;
+    --case: #ffffff;
+    --oie: #f4d35e;
+    --pont: #9ad1d4;
+    --danger: #f0a58f;
+    --autre: #c9b6e4;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 16px; background: var(--fond); color: var(--encre);
+         font-family: Georgia, "Times New Roman", serif; }
+  h1 { margin: 0 0 12px; font-size: 1.6rem; }
+  .jeu { max-width: 960px; margin: auto; display: flex; flex-wrap: wrap; gap: 16px; }
+  .plateau { flex: 3 1 520px; display: grid; grid-template-columns: repeat(9, 1fr);
+             grid-template-rows: repeat(7, 1fr); gap: 4px; }
+  .case { position: relative; background: var(--case); border: 2px solid var(--encre);
+          border-radius: 6px; min-height: 62px; padding: 2px 4px; font-size: .75rem; }
+  .case b { font-size: .8rem; }
+  .case small { display: block; line-height: 1.1; }
+  .oie { background: var(--oie); } .pont { background: var(--pont); }
+  .danger { background: var(--danger); } .autre { background: var(--autre); }
+  .pions { position: absolute; bottom: 2px; left: 2px; right: 2px; display: flex; flex-wrap: wrap; gap: 2px; }
+  .pion { width: 16px; height: 16px; border-radius: 50%; border: 2px solid var(--encre); }
+  .panneau { flex: 1 1 240px; display: flex; flex-direction: column; gap: 12px; }
+  .boite { background: var(--case); border: 2px solid var(--encre); border-radius: 8px; padding: 10px; }
+  #de { font-size: 4rem; text-align: center; line-height: 1; }
+  button, select { font: inherit; padding: 8px 12px; border: 2px solid var(--encre);
+                   border-radius: 6px; background: var(--case); color: var(--encre); cursor: pointer; }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  button.principal { background: var(--encre); color: var(--case); width: 100%; font-size: 1.1rem; }
+  button:focus-visible, select:focus-visible { outline: 3px solid #2a6fdb; outline-offset: 2px; }
+  #journal { margin: 0; padding-left: 18px; font-size: .9rem; max-height: 180px; overflow: auto; }
+  #tour { font-weight: bold; }
+  .depart { min-height: 40px; }
+</style>
+</head>
+<body>
+<h1>Jeu de l'oie</h1>
+<div class="jeu">
+  <div class="plateau" id="plateau" aria-label="Plateau de jeu"></div>
+
+  <div class="panneau">
+    <div class="boite">
+      <label for="nbJoueurs">Nombre de joueurs :</label>
+      <select id="nbJoueurs">
+        <option>2</option><option>3</option><option>4</option>
+      </select>
+      <button id="nouvelle">Nouvelle partie</button>
+    </div>
+    <div class="boite">
+      <div id="tour"></div>
+      <div id="de" aria-live="polite">⚀</div>
+      <button id="lancer" class="principal">Lancer le dé</button>
+    </div>
+    <div class="boite depart">
+      <b>Départ (case 0) :</b>
+      <div class="pions" id="depart" style="position:static;margin-top:4px"></div>
+    </div>
+    <div class="boite">
+      <b>Que s'est-il passé ?</b>
+      <ol id="journal" reversed></ol>
+    </div>
+  </div>
+</div>
+
+<script>
+/* ============================================================
+   1. LES DONNÉES DU JEU (faciles à modifier)
+   ============================================================ */
+const DERNIERE_CASE = 63;
+const COULEURS = ["#d62828", "#1d6fd6", "#2a9d4b", "#f2a900"];
+const NOMS = ["Rouge", "Bleu", "Vert", "Jaune"];
+
+// Les cases où il y a une oie : on avance à nouveau du même nombre
+const OIES = [5, 9, 14, 18, 23, 27, 32, 36, 41, 45, 50, 54, 59];
+
+// Les autres cases spéciales : type + texte affiché sur la case
+const SPECIALES = {
+  6:  { type: "pont",    texte: "Pont → 12" },
+  19: { type: "autre",   texte: "Hôtel : passe 1 tour" },
+  31: { type: "danger",  texte: "Puits" },
+  42: { type: "autre",   texte: "Labyrinthe → 30" },
+  52: { type: "danger",  texte: "Prison" },
+  58: { type: "danger",  texte: "Tête de mort → 1" }
+};
+
+/* ============================================================
+   2. L'ÉTAT DU JEU (ce qui change pendant la partie)
+   ============================================================ */
+let joueurs = [];      // chaque joueur : { nom, couleur, pos, tourAPasser, bloque }
+let courant = 0;       // numéro du joueur qui doit jouer
+let fini = false;      // true quand quelqu'un a gagné
+let enCours = false;   // true pendant que le dé "roule" (évite le double clic)
+
+/* ============================================================
+   3. DESSIN DU PLATEAU
+   ============================================================ */
+// Calcule où placer la case n dans la grille (9 colonnes x 7 lignes, en serpent)
+function positionGrille(n) {
+  const ligneDepuisBas = Math.floor((n - 1) / 9);
+  let col = (n - 1) % 9;
+  if (ligneDepuisBas % 2 === 1) col = 8 - col;   // une ligne sur deux va à l'envers
+  return { ligne: 7 - ligneDepuisBas, colonne: col + 1 };
+}
+
+function dessiner() {
+  const plateau = document.getElementById("plateau");
+  plateau.innerHTML = "";
+  for (let n = 1; n <= DERNIERE_CASE; n++) {
+    const p = positionGrille(n);
+    const div = document.createElement("div");
+    div.className = "case";
+    div.style.gridRow = p.ligne;
+    div.style.gridColumn = p.colonne;
+
+    let texte = "";
+    if (OIES.includes(n)) { div.classList.add("oie"); texte = "Oie : rejoue"; }
+    if (SPECIALES[n]) { div.classList.add(SPECIALES[n].type); texte = SPECIALES[n].texte; }
+    if (n === DERNIERE_CASE) texte = "Arrivée !";
+    div.innerHTML = "<b>" + n + "</b><small>" + texte + "</small>";
+
+    const pions = document.createElement("div");
+    pions.className = "pions";
+    joueurs.forEach(j => {
+      if (j.pos === n) pions.appendChild(creerPion(j));
+    });
+    div.appendChild(pions);
+    plateau.appendChild(div);
+  }
+  // Les joueurs encore au départ (case 0)
+  const depart = document.getElementById("depart");
+  depart.innerHTML = "";
+  joueurs.forEach(j => { if (j.pos === 0) depart.appendChild(creerPion(j)); });
+}
+
+function creerPion(j) {
+  const p = document.createElement("span");
+  p.className = "pion";
+  p.style.background = j.couleur;
+  p.title = j.nom;
+  return p;
+}
+
+function afficherTour() {
+  const t = document.getElementById("tour");
+  if (fini) { t.textContent = "Partie terminée"; return; }
+  t.textContent = "Tour du joueur " + joueurs[courant].nom;
+  t.style.color = joueurs[courant].couleur;
+}
+
+function message(texte) {
+  const li = document.createElement("li");
+  li.textContent = texte;
+  const journal = document.getElementById("journal");
+  journal.insertBefore(li, journal.firstChild);   // le plus récent en haut
+}
+
+/* ============================================================
+   4. LES RÈGLES DU JEU
+   ============================================================ */
+// Applique les effets de la case où le joueur vient d'arriver
+function appliquerCase(j, de) {
+  let securite = 0;   // évite une boucle infinie en cas d'erreur
+  while (securite++ < 20) {
+    if (j.pos === DERNIERE_CASE) {
+      fini = true;
+      message(j.nom + " arrive sur la case 63 et gagne la partie !");
+      return;
+    }
+    if (OIES.includes(j.pos)) {
+      let cible = j.pos + de;
+      if (cible > DERNIERE_CASE) cible = DERNIERE_CASE - (cible - DERNIERE_CASE);
+      message(j.nom + " tombe sur une oie (case " + j.pos + ") et avance encore de " + de + " → case " + cible + ".");
+      j.pos = cible;
+      continue;   // on revérifie la nouvelle case
+    }
+    if (j.pos === 6)  { message(j.nom + " passe le pont : case 12."); j.pos = 12; continue; }
+    if (j.pos === 42) { message(j.nom + " se perd dans le labyrinthe : retour case 30."); j.pos = 30; continue; }
+    if (j.pos === 58) { message(j.nom + " tombe sur la tête de mort : retour case 1."); j.pos = 1; continue; }
+    if (j.pos === 19) { message(j.nom + " s'arrête à l'hôtel : il passe son prochain tour."); j.tourAPasser = 1; return; }
+    if (j.pos === 31 || j.pos === 52) {
+      const lieu = j.pos === 31 ? "au puits" : "en prison";
+      // Un autre joueur déjà bloqué sur cette case est libéré
+      joueurs.forEach(autre => {
+        if (autre !== j && autre.bloque && autre.pos === j.pos) {
+          autre.bloque = false;
+          message(autre.nom + " est libéré !");
+        }
+      });
+      j.bloque = true;
+      message(j.nom + " tombe " + lieu + " : bloqué jusqu'à l'arrivée d'un autre joueur.");
+      return;
+    }
+    return;   // case normale : rien de spécial
+  }
+}
+
+// Passe au joueur suivant (en sautant ceux qui passent un tour ou sont bloqués)
+function joueurSuivant() {
+  for (let i = 0; i < joueurs.length; i++) {
+    courant = (courant + 1) % joueurs.length;
+    const j = joueurs[courant];
+    if (j.bloque) { message(j.nom + " est bloqué, il ne joue pas."); continue; }
+    if (j.tourAPasser > 0) { j.tourAPasser--; message(j.nom + " passe son tour."); continue; }
+    return;
+  }
+}
+
+function lancerDe() {
+  if (fini || enCours) return;
+  enCours = true;
+  document.getElementById("lancer").disabled = true;
+  const faces = ["⚀", "⚁", "⚂", "⚃", "⚄", "⚅"];
+  const de = document.getElementById("de");
+  let compteur = 0;
+
+  // Petite animation : le dé change de face 8 fois, puis on garde le résultat
+  const minuteur = setInterval(() => {
+    de.textContent = faces[Math.floor(Math.random() * 6)];
+    if (++compteur < 8) return;
+    clearInterval(minuteur);
+
+    const valeur = Math.floor(Math.random() * 6) + 1;   // entier entre 1 et 6
+    de.textContent = faces[valeur - 1];
+    jouer(valeur);
+    enCours = false;
+  }, 70);
+}
+
+function jouer(valeur) {
+  const j = joueurs[courant];
+  let cible = j.pos + valeur;
+  if (cible > DERNIERE_CASE) {
+    // On dépasse 63 : on recule du surplus
+    cible = DERNIERE_CASE - (cible - DERNIERE_CASE);
+    message(j.nom + " fait " + valeur + " mais dépasse 63 : recule jusqu'à la case " + cible + ".");
+  } else {
+    message(j.nom + " fait " + valeur + " → case " + cible + ".");
+  }
+  j.pos = cible;
+  appliquerCase(j, valeur);
+  if (!fini) joueurSuivant();
+  dessiner();
+  afficherTour();
+  document.getElementById("lancer").disabled = fini;
+}
+
+/* ============================================================
+   5. DÉMARRAGE ET BOUTONS
+   ============================================================ */
+function nouvellePartie() {
+  const nb = parseInt(document.getElementById("nbJoueurs").value, 10);
+  joueurs = [];
+  for (let i = 0; i < nb; i++) {
+    joueurs.push({ nom: NOMS[i], couleur: COULEURS[i], pos: 0, tourAPasser: 0, bloque: false });
+  }
+  courant = 0;
+  fini = false;
+  enCours = false;
+  document.getElementById("journal").innerHTML = "";
+  document.getElementById("de").textContent = "⚀";
+  document.getElementById("lancer").disabled = false;
+  message("Nouvelle partie à " + nb + " joueurs. À vous de jouer !");
+  dessiner();
+  afficherTour();
+}
+
+document.getElementById("lancer").addEventListener("click", lancerDe);
+document.getElementById("nouvelle").addEventListener("click", nouvellePartie);
+document.getElementById("nbJoueurs").addEventListener("change", nouvellePartie);
+nouvellePartie();
+</script>
+</body>
+</html>
